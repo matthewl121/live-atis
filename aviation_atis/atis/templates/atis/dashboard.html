@@ -1,0 +1,1513 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+<link rel="icon" type="image/png" href="{% static 'atis/favicon.png' %}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airport ATIS Dashboard</title>
+<style>
+:root { color-scheme: dark; --bg:#0b1220; --panel:#141f31; --line:#273750; --accent:#69d2ff; --muted:#9fb0c6; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:#e8f1fc; font:16px system-ui, sans-serif; }
+main { max-width:1050px; margin:auto; padding:24px; }
+header { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+h1 { margin:0; font-size:clamp(24px,4vw,36px); }
+.sub { color:var(--muted); margin-top:6px; }
+select,button { background:var(--panel); color:inherit; border:1px solid var(--line); border-radius:8px; padding:10px 14px; font:inherit; }
+button { cursor:pointer; }
+.grid { display:grid; grid-template-columns:1fr 300px; gap:16px; margin-top:20px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:20px; }
+.ident { font-size:13px; color:var(--muted); letter-spacing:.15em; }
+.letter { font-size:60px; font-weight:800; color:var(--accent); line-height:1.1; }
+.report { white-space:pre-wrap; line-height:1.7; font-size:18px; overflow-wrap:anywhere; }
+.status { color:var(--muted); font-size:13px; margin-top:14px; }
+.history-item { padding:12px 0; border-top:1px solid var(--line); }
+.history-item strong { color:var(--accent); }
+.audio-player { margin-top:18px; padding:16px; background:#0f1a2b; border:1px solid #273750; border-radius:12px; }
+.audio-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+.audio-head h3 { margin:0; }
+.audio-status { color:#7ee0a1; background:#123526; border-radius:20px; padding:5px 10px; font-size:12px; font-weight:700; }
+.audio-status.playing { color:#82c9ff; background:#163451; }
+.audio-controls { display:flex; gap:9px; margin:14px 0; flex-wrap:wrap; }
+.audio-controls button { min-width:46px; }
+.audio-controls .primary { background:#2563eb; border-color:#2563eb; font-size:18px; }
+.audio-settings { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+.audio-settings label { display:block; color:var(--muted); font-size:13px; margin-bottom:6px; }
+.audio-settings select { width:100%; }
+.audio-settings input[type=range] { width:100%; accent-color:#69d2ff; }
+.auto-announce { display:flex; align-items:center; gap:8px; margin-top:14px; color:var(--muted); font-size:14px; }
+.auto-announce input { accent-color:#69d2ff; }
+.audio-note { color:var(--muted); font-size:12px; margin:10px 0 0; }
+.warning { border:1px solid #8d6b28; background:#382b13; color:#ffe3a1; padding:12px; border-radius:10px; margin-top:16px; font-size:14px; }
+footer { color:var(--muted); font-size:13px; margin-top:18px; }
+.map-panel { margin-top:16px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px; }
+#airport-map {
+    display: block;
+    width: 100%;
+    height: 450px;
+    min-height: 450px;
+    background: #182438;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+}
+.map-note { color:var(--muted); font-size:13px; margin:8px 0 0; }
+.leaflet-popup-content-wrapper,.leaflet-popup-tip { background:#142033; color:#e8f1fc; }
+.leaflet-popup-content a { color:#69d2ff; }
+@media(max-width:760px){ .grid {grid-template-columns:1fr;} #airport-map {height:330px;} }
+</style>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+</head>
+<body>
+<main>
+<header>
+  <div><h1>✈ Airport ATIS</h1><div class="sub">Live digital ATIS monitor</div></div>
+  <div>
+    <select id="airport">
+      {% for airport in airports %}
+      <option value="{{ airport }}">{{ airport }}</option>
+      {% endfor %}
+    </select>
+    <button id="refresh">Refresh</button>
+    <div class="airport-add" style="margin-top:8px; display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
+      <input id="airport-search-input" placeholder="Search airport / city / ICAO" aria-label="Search worldwide airports" style="width:230px; background:var(--panel); color:inherit; border:1px solid var(--line); border-radius:8px; padding:10px 12px; font:inherit;">
+      <button id="search-airports">Search</button>
+      <input id="airport-code-input" maxlength="4" placeholder="ICAO (e.g. KJFK)" aria-label="Airport ICAO code" style="width:170px; text-transform:uppercase; background:var(--panel); color:inherit; border:1px solid var(--line); border-radius:8px; padding:10px 12px; font:inherit;">
+      <button id="load-airport">Load code</button>
+    </div>
+    <div id="airport-search-results" style="margin-top:8px; color:var(--muted); font-size:13px;"></div>
+  </div>
+</header>
+<section class="map-panel">
+  <h2 style="margin-top:0">🗺 Select Airport on Map</h2>
+  <div id="airport-map" aria-label="Interactive airport map"></div>
+  <p class="map-note">Search for an airport above to display its location on the map. Click a pin to select that airport and load its ATIS. Map location pins are shown when the airport search provider returns coordinates.</p>
+</section>
+<div class="grid">
+  <section class="card">
+    <div class="ident" id="airport-label">AIRPORT</div>
+    <div class="letter" id="letter">—</div>
+    <h2>Current ATIS</h2>
+    <div class="report" id="report">Waiting for data. Run <code>python manage.py poll_atis</code>.</div>
+    <div class="status" id="updated">No report loaded</div>
+    <section class="audio-player" aria-label="ATIS speech player">
+      <div class="audio-head">
+        <h3>📻 Listen to ATIS</h3>
+        <span class="audio-status" id="audio-status">READY</span>
+      </div>
+      <div class="audio-controls">
+        <button class="primary" id="audio-play" title="Play selected airport ATIS">▶ Play</button>
+        <button id="audio-pause" title="Pause or resume">⏸ Pause</button>
+        <button id="audio-stop" title="Stop playback">⏹ Stop</button>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin-left:8px;"><input type="checkbox" id="audio-repeat"> Repeat</label>
+      </div>
+      <label class="auto-announce"><input type="checkbox" id="auto-announce"> Automatically speak ATIS when this airport's report changes</label>
+      <p class="audio-note">Synthetic speech generated locally using the macOS Ralph voice. This is not a live radio receiver or official recording.</p>
+      <span hidden>{% csrf_token %}</span>
+    </section>
+  </section>
+  <aside class="card">
+    <h2>Recent changes</h2>
+    <div id="history">History will appear here.</div>
+  </aside>
+</div>
+<div class="warning"><strong>UNOFFICIAL — NOT FOR OPERATIONAL USE.</strong> Confirm current ATIS on the appropriate frequency before flight. This dashboard may be delayed or incomplete.</div>
+<footer>Data provider: <a href="https://atisrelay.com/" target="_blank" rel="noopener">ATIS Relay</a> · Auto-refreshes every 60 seconds.</footer>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+"use strict";
+
+// ============================================================
+// DASHBOARD ELEMENTS
+// ============================================================
+
+const airportSelect = document.getElementById("airport");
+const reportEl = document.getElementById("report");
+const letterEl = document.getElementById("letter");
+const updatedEl = document.getElementById("updated");
+const historyEl = document.getElementById("history");
+const airportLabel = document.getElementById("airport-label");
+
+const airportCodeInput = document.getElementById("airport-code-input");
+const airportSearchInput = document.getElementById("airport-search-input");
+const airportSearchResults = document.getElementById("airport-search-results");
+
+const playButton = document.getElementById("audio-play");
+const pauseButton = document.getElementById("audio-pause");
+const stopButton = document.getElementById("audio-stop");
+const repeatAudio = document.getElementById("audio-repeat");
+const autoAnnounce = document.getElementById("auto-announce");
+
+let currentAtisText = "";
+let selectedAirportName = "";
+let lastAirport = "";
+
+let speechQueue = [];
+let speechQueueIndex = 0;
+let pauseTimer = null;
+let pauseTimerStarted = 0;
+let pauseRemaining = 500;
+let isAudioPaused = false;
+let manuallyStopped = false;
+let currentAudio = null;
+let currentAudioUrl = null;
+let audioRequestController = null;
+let playbackId = 0;
+
+
+// ============================================================
+// AUDIO
+// ============================================================
+
+function setAudioStatus(message, playing = false) {
+  const status = document.getElementById("audio-status");
+
+  status.textContent = message;
+  status.classList.toggle("playing", playing);
+}
+
+// ============================================================
+// AVIATION ABBREVIATIONS
+// ============================================================
+
+const abbreviations = {
+  // Broadcasts & reports
+  ATIS: "automatic terminal information service",
+  DATIS: "digital automatic terminal information service",
+  AWOS: "automatic weather observation system",
+  ASOS: "automated surface observation system",
+  METAR: "M E T A R",
+  SPECI: "special weather report",
+  TAF: "T A F",
+  NOTAM: "notice to airmen",
+  NOTAMS: "notices to airmen",
+  PIREP: "pilot report",
+  SIGMET: "significant meteorological information",
+  AIRMET: "airmen's meteorological information",
+  CWA: "center weather advisory",
+
+  // Wind & visibility
+  VRB: "variable",
+  KT: "knots",
+  P6SM: "visibility greater than six miles",
+  SM: "statute miles",
+  RVR: "runway visual range",
+  CAVOK: "cav okay",
+  LLWS: "low level wind shear",
+  WS: "wind shear",
+  FT: "feet",
+
+  // Sky conditions
+  SKC: "sky clear",
+  CLR: "sky clear below one two thousand",
+  FEW: "few",
+  SCT: "scattered",
+  BKN: "broken",
+  OVC: "overcast",
+  VV: "vertical visibility",
+  CB: "cumulonimbus",
+  TCU: "towering cumulus",
+  CIG: "ceiling",
+
+  // Weather phenomena
+  RA: "rain",
+  DZ: "drizzle",
+  SN: "snow",
+  SG: "snow grains",
+  GR: "hail",
+  GS: "small hail",
+  PL: "ice pellets",
+  IC: "ice crystals",
+  UP: "unknown precipitation",
+  TS: "thunderstorm",
+  SH: "showers",
+  FZ: "freezing",
+  FG: "fog",
+  BR: "mist",
+  HZ: "haze",
+  FU: "smoke",
+  DU: "dust",
+  SA: "sand",
+  VA: "volcanic ash",
+  SQ: "squalls",
+  FC: "funnel cloud",
+  VC: "in the vicinity",
+
+  // Pressure & temperatures
+  QNH: "Q N H",
+  QFE: "Q F E",
+  SLP: "sea level pressure",
+  ALSTG: "altimeter",
+  DP: "dew point",
+  TEMP: "temperature",
+  DA: "density altitude",
+  PA: "pressure altitude",
+
+  // Approaches & navigation
+  APCHS: "approaches",
+  APCH: "approach",
+  ADVS: "advise",
+  ILS: "I L S",
+  LOC: "localizer",
+  VOR: "V O R",
+  VORTAC: "vor tack",
+  TACAN: "tack an",
+  DME: "D M E",
+  RNAV: "R NAV",
+  GPS: "G P S",
+  RNP: "R N P",
+  LPV: "L P V",
+  NDB: "N D B",
+  ADF: "A D F",
+  LDA: "L D A",
+  SDF: "S D F",
+  PAR: "P A R",
+  ASR: "A S R",
+  VIS: "visual",
+
+  // Airport & runway terminology
+  TRML: "terminal",
+  FLD: "field",
+  INTL: "international",
+  ARPT: "airport",
+  APT: "airport",
+  RWYS: "runways",
+  RWY: "runway",
+  TWYS: "taxiways",
+  TWY: "taxiway",
+  BTN: "between",
+  AZM: "azimuth",
+  HAZ: "hazard",
+  INCR: "increased",
+  VCNTY: "vicinity",
+  ADNL: "additional",
+  ADV: "advise",
+  EXP: "expect",
+  INFO: "information",
+  LNDG: "landing",
+  DEPG: "departing",
+  ARR: "arriving",
+  DEPT: "departure",
+  CLSD: "closed",
+  OTS: "out of service",
+  "U/S": "unserviceable",
+  WIP: "work in progress",
+  FOD: "foreign object debris",
+  LAHSO: "land and hold short operations",
+
+  // Runway distances
+  TORA: "takeoff runway available",
+  TODA: "takeoff distance available",
+  ASDA: "accelerate stop distance available",
+
+  // Airport lighting
+  LGTS: "lights",
+  PAPI: "pappy",
+  VASI: "vah zee",
+  ALS: "approach lighting system",
+  ALSF: "A L S F",
+  MALSR: "mal ser",
+  REIL: "runway end identifier lights",
+  HIRL: "high intensity runway lights",
+  MIRL: "medium intensity runway lights",
+  RCL: "runway centerline lights",
+  TDZL: "touchdown zone lights",
+  RCAM: "R cam",
+  FICON: "fie con",
+  BA: "braking action",
+  MU: "mew",
+
+  // Airport operations
+  GC: "ground control",
+  CD: "clearance delivery",
+  OM: "outer marker",
+
+  // Remarks & automated observations
+  RMK: "remarks",
+  AO1: "automated station without precipitation discriminator",
+  AO2: "automated station with precipitation discriminator",
+  AUTO: "automated",
+  COR: "correction",
+  PRESFR: "pressure falling rapidly",
+  PRESRR: "pressure rising rapidly",
+  FROPA: "frontal passage",
+  "PK WND": "peak wind",
+  WSHFT: "wind shift",
+  VIRGA: "virga",
+  TSNO: "thunderstorm information not available",
+  RVRNO: "runway visual range missing",
+  PWINO: "present weather identifier not available",
+  FZRANO: "freezing rain sensor not available",
+  PNO: "precipitation gauge not operating"
+};
+
+
+// ============================================================
+// ATIS SPEECH FORMATTER
+// ============================================================
+
+function speechFriendly(text) {
+  // Special ATIS closing readback
+  text = String(text || "").toUpperCase();
+
+  // Remove ellipses so Ralph doesn't speak "dot dot"
+  text = text.replace(/\.{2,}/g, " ");
+
+  // Remove leading SEMICOLON or punctuation first
+  text = text.replace(/^\\s*(?:SEMICOLON\\b|;)[\\s,.:;-]*/i, "");
+
+  // Remove leading punctuation, including the dash in "- BOI ATIS"
+  text = text.replace(/^\s*[-;,:.]+\s*/, "");
+
+  // Dynamically replace only the airport identifier, preserving ATIS
+  text = text.replace(
+    /^\s*[A-Z]{3,4}(?=\s+ATIS\b)/i,
+    selectedAirportName || "airport"
+  );
+
+  // Expand common airport-name abbreviations
+  text = text.replace(/\bINTL\b/gi, "international");
+  text = text.replace(/\bARPT\b/gi, "airport");
+  text = text.replace(/\bAPT\b/gi, "airport");
+
+  // Remove any remaining leading punctuation
+  text = text.replace(/^\s*[;,:.\-]+\s*/, "");
+
+  // Convert altimeter with phonetic digits into proper aviation readback
+  // Example: A2993 (TWO NINER NINER THREE)
+  // becomes: altimeter two niner niner three
+  text = text.replace(
+    /\bA(\d{4})\s*\(\s*([^)]*)\)/g,
+    (_, digits, phoneticValue) => "altimeter " + phoneticValue.trim().toLowerCase()
+  );
+
+  // Phonetic alphabet
+  const phonetic = {
+    A: "Alpha", B: "Bravo", C: "Charlie", D: "Delta",
+    E: "Echo", F: "Foxtrot", G: "Golf", H: "Hotel",
+    I: "India", J: "Juliett", K: "Kilo", L: "Lima",
+    M: "Mike", N: "November", O: "Oscar", P: "Papa",
+    Q: "Quebec", R: "Romeo", S: "Sierra", T: "Tango",
+    U: "Uniform", V: "Victor", W: "Whiskey", X: "X-ray",
+    Y: "Yankee", Z: "Zulu"
+  };
+
+  // Convert ATIS opening to full spoken phrase with phonetic letter
+  text = text.replace(
+    /\bATIS\s+INFO\s+([A-Z])\b/i,
+    (_, letter) => "automatic terminal information service, information " +
+      (phonetic[letter] || letter)
+  );
+
+  // Pronounce aviation weather "wind" with a short I
+  text = text.replace(/\bwind\b/gi, "winds");
+
+  function speakDigits(value) {
+    return String(value)
+      .split("")
+      .map(digit => digit === "0" ? "zero" : digit)
+      .join(" ");
+  }
+
+  function numberWords(value) {
+    const n = Number(value);
+
+    if (!Number.isFinite(n)) return String(value);
+
+    const ones = [
+      "zero", "one", "two", "three", "four",
+      "five", "six", "seven", "eight", "nine"
+    ];
+
+    const teens = [
+      "ten", "eleven", "twelve", "thirteen",
+      "fourteen", "fifteen", "sixteen",
+      "seventeen", "eighteen", "nineteen"
+    ];
+
+    const tens = [
+      "", "", "twenty", "thirty", "forty",
+      "fifty", "sixty", "seventy", "eighty", "ninety"
+    ];
+
+    if (n < 10) return ones[n];
+
+    if (n < 20) return teens[n - 10];
+
+    if (n < 100) {
+      return tens[Math.floor(n / 10)] +
+        (n % 10 ? " " + ones[n % 10] : "");
+    }
+
+    if (n < 1000) {
+      return ones[Math.floor(n / 100)] + " hundred" +
+        (n % 100 ? " " + numberWords(n % 100) : "");
+    }
+
+    if (n < 10000) {
+      return ones[Math.floor(n / 1000)] + " thousand" +
+        (n % 1000 ? " " + numberWords(n % 1000) : "");
+    }
+
+    return speakDigits(n);
+  }
+
+  // ATIS information letter
+  text = text.replace(
+    /\b(?:INFO|INFORMATION)\s+([A-Z])\b/g,
+    (_, letter) => "information " + phonetic[letter]
+  );
+
+  // ILS approach suffix: ILS Y -> ILS Yankee
+  text = text.replace(
+    /\bILS\s+([A-Z])\b/g,
+    (_, letter) => "I L S " + phonetic[letter]
+  );
+
+  // Four-digit Zulu time
+  text = text.replace(
+    /\b(\d{4})Z\b/g,
+    (_, time) => speakDigits(time) + " Zulu"
+  );
+
+  text = text.replace(/\bUTC\b/g, "Zulu");
+
+  // Radio frequencies: 121.7 -> one two one point seven
+  text = text.replace(
+    /\b(\d{3})\.(\d{1,2})\b/g,
+    (_, whole, decimal) => {
+      return speakDigits(whole) + " point " + speakDigits(decimal);
+    }
+  );
+
+  // Wind: 02015G22KT
+  text = text.replace(
+    /\b(VRB|\d{3})(\d{2,3})(G\d{2,3})?KT\b/g,
+    (_, direction, speed, gust) => {
+      const dir = direction === "VRB"
+        ? "variable"
+        : speakDigits(direction);
+
+      let result = "winneds " + dir + " at " + numberWords(Number(speed));
+
+      if (gust) {
+        result += " gusting " + numberWords(Number(gust.slice(1)));
+      }
+
+      return result + " knots";
+    }
+  );
+
+  // Visibility
+  text = text.replace(/\bP6SM\b/g, "visibility greater than six miles");
+
+  text = text.replace(
+    /\b(\d+(?:\.\d+)?)SM\b/g,
+    (_, value) => "visibility " + value + " miles"
+  );
+
+  // Aviation altitude readback
+  function aviationAltitude(n) {
+    n = Number(n);
+
+    if (n >= 10000 && n % 1000 === 0) {
+      return speakDigits(n / 1000) + " thousand";
+    }
+
+    return numberWords(n);
+  }
+
+  // Cloud layers
+  const cloudWords = {
+    FEW: "few clouds",
+    SCT: "scattered",
+    BKN: "broken",
+    OVC: "overcast",
+    VV: "vertical visibility"
+  };
+
+  text = text.replace(
+    /\b(FEW|SCT|BKN|OVC|VV)(\d{3})\b/g,
+    (_, code, height) => {
+      return cloudWords[code] + " " + aviationAltitude(Number(height) * 100);
+    }
+  );
+
+  // Clear below altitude
+  text = text.replace(
+    /\bclear below\s+(\d{4,5})\b/gi,
+    (_, altitude) => {
+      const n = Number(altitude);
+
+      if (n >= 10000 && n % 1000 === 0) {
+        return "clear below " + speakDigits(String(n / 1000)) + " thousand";
+      }
+
+      return "clear below " + numberWords(n);
+    }
+  );
+
+  // Temperature and dew point
+  text = text.replace(
+    /\b(M?\d{2})\/(M?\d{2})\b/g,
+    (_, temp, dew) => {
+      function temperature(value) {
+        if (value.startsWith("M")) {
+          return "minus " + speakDigits(value.slice(1));
+        }
+
+        return speakDigits(value);
+      }
+
+      return "temperature " + temperature(temp) +
+        " dew point " + temperature(dew);
+    }
+  );
+
+  // Altimeter in inches: A3004
+  text = text.replace(
+    /\bA(\d{4})\b/g,
+    (_, value) => "altimeter " + speakDigits(value)
+  );
+
+  // QNH
+  text = text.replace(
+    /\bQNH\s*(\d{4})\b/g,
+    (_, value) => "Q N H " + speakDigits(value)
+  );
+
+  // Runways: RWY 10R -> runway one zero right
+  const runwaySide = {
+    L: "left",
+    R: "right",
+    C: "center"
+  };
+
+  function pronounceRunway(number, side) {
+    return number.split("").join(" ") +
+      (side ? " " + runwaySide[side] : "");
+  }
+
+  text = text.replace(
+    /\b(?:RWY|RUNWAY)\s*(\d{1,2})([LRC])?\b/g,
+    (_, number, side) => {
+      return "runway " + pronounceRunway(number, side);
+    }
+  );
+
+  // Additional runway designations: 10L, 10R, etc.
+  text = text.replace(
+    /\b(\d{1,2})([LRC])\b/g,
+    (_, number, side) => pronounceRunway(number, side)
+  );
+
+  // Taxiways: TWY B2 -> taxiway Bravo two
+  text = text.replace(
+    /\b(?:TWY|TAXIWAY)\s*([A-Z])(\d*)\b/g,
+    (_, letter, number) => {
+      return "taxiway " + phonetic[letter] +
+        (number ? " " + speakDigits(number) : "");
+    }
+  );
+
+  // Weather codes
+  const weather = {
+    RA: "rain",
+    DZ: "drizzle",
+    SN: "snow",
+    FG: "fog",
+    BR: "mist",
+    HZ: "haze",
+    TS: "thunderstorm",
+    SH: "showers",
+    GR: "hail",
+    GS: "small hail",
+    FZ: "freezing",
+    VC: "in the vicinity",
+    SA: "sand",
+    DU: "dust",
+    SQ: "squalls",
+    FC: "funnel cloud",
+    SS: "sandstorm",
+    DS: "dust storm"
+  };
+
+  text = text.replace(
+    /(^|\s)(\+|-)?(VC)?(TS|SH)?(FZ)?(RA|DZ|SN|FG|BR|HZ|GR|GS|SA|DU|SQ|FC|SS|DS)(?=\s|$)/g,
+    (_, prefix, intensity, vicinity, storm, freezing, code) => {
+      let result = "";
+
+      if (intensity === "+") result += "heavy ";
+      if (intensity === "-") result += "light ";
+      if (vicinity) result += "in the vicinity ";
+      if (storm) result += weather[storm] + " ";
+      if (freezing) result += "freezing ";
+
+      result += weather[code];
+
+      return prefix + result;
+    }
+  );
+
+  // Normalize common ATIS shorthand
+  text = text.replace(/\bRWYS\b/g, "runways");
+  text = text.replace(/\bAZM\b/g, "azimuth");
+  text = text.replace(/\bHAZ\b/g, "hazard");
+  text = text.replace(/\bINCR\b/g, "increased");
+  text = text.replace(/\bVCNTY\b/g, "vicinity");
+  text = text.replace(/\bADNL\b/g, "additional");
+  text = text.replace(/\bADVS\b/g, "advise on initial contact");
+  text = text.replace(/\bNOTAMS\b/g, "notices to airmen");
+  text = text.replace(/\bINFO\b/g, "information");
+  text = text.replace(/\bEXP\b/g, "expect");
+
+  // APCH / APCHS pronunciation
+  text = text.replace(/\bAPCHS\b/gi, "approaches");
+  text = text.replace(/\bAPCH\b/gi, "approach");
+
+  // Convert RNAV followed by a letter into aviation phonetics
+  text = text.replace(/\bRNAV\s+([A-Z])\b/g, (match, letter) => {
+    const phoneticAlphabet = {
+      A: "Alpha",
+      B: "Bravo",
+      C: "Charlie",
+      D: "Delta",
+      E: "Echo",
+      F: "Foxtrot",
+      G: "Golf",
+      H: "Hotel",
+      I: "India",
+      J: "Juliett",
+      K: "Kilo",
+      L: "Lima",
+      M: "Mike",
+      N: "November",
+      O: "Oscar",
+      P: "Papa",
+      Q: "Quebec",
+      R: "Romeo",
+      S: "Sierra",
+      T: "Tango",
+      U: "Uniform",
+      V: "Victor",
+      W: "Whiskey",
+      X: "X-ray",
+      Y: "Yankee",
+      Z: "Zulu"
+    };
+
+    return `R-NAV ${phoneticAlphabet[letter]}`;
+  });
+
+  // Expand remaining abbreviations.
+  // Longer abbreviations are processed first.
+  const keys = Object.keys(abbreviations).sort(
+    (a, b) => b.length - a.length
+  );
+
+  for (const key of keys) {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    const regex = new RegExp("\\b" + escapedKey + "\\b", "gi");
+
+    text = text.replace(regex, abbreviations[key]);
+  }
+
+  // Force APCH pronunciation
+  text = text.replace(/\bAPCH\b/gi, "approach");
+
+  // Speak standalone four-digit times digit by digit
+  text = text.replace(
+    /\b\d{4}\b/g,
+    match => speakDigits(match)
+  );
+
+  // Remove semicolon if it somehow remains at the beginning
+  text = text.replace(/^\s*(?:semicolon\b|;)[\s,.:;-]*/i, "");
+
+  // Preserve periods and commas for natural speech pauses
+  text = text
+    .replace(/[;:/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return text;
+}
+
+
+function clearCurrentAudio() {
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio.onended = null;
+    currentAudio.onerror = null;
+    currentAudio.src = "";
+    currentAudio = null;
+  }
+  if (currentAudioUrl) {
+    URL.revokeObjectURL(currentAudioUrl);
+    currentAudioUrl = null;
+  }
+}
+
+function stopAudioPlayback(status = "STOPPED") {
+  playbackId++;
+  manuallyStopped = true;
+  isAudioPaused = false;
+
+  if (audioRequestController) {
+    audioRequestController.abort();
+    audioRequestController = null;
+  }
+
+  if (pauseTimer) {
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
+  }
+
+  clearCurrentAudio();
+  speechQueue = [];
+  speechQueueIndex = 0;
+  pauseRemaining = 500;
+  setAudioStatus(status);
+}
+
+function playSelectedATIS() {
+  if (!currentAtisText) {
+    setAudioStatus("NO REPORT");
+    return;
+  }
+
+  stopAudioPlayback("READY");
+  manuallyStopped = false;
+  isAudioPaused = false;
+  pauseRemaining = 500;
+  speechQueueIndex = 0;
+
+  const finalSpeechText = speechFriendly(currentAtisText);
+  console.log("RAW ATIS:", JSON.stringify(currentAtisText));
+  console.log("FINAL SPEECH:", JSON.stringify(finalSpeechText));
+
+  speechQueue = finalSpeechText
+    .split(/(?<=[.!?])\s+/)
+    .map(sentence => sentence.trim())
+    .filter(sentence => sentence.length > 0);
+
+  const runId = playbackId;
+  speakNextSegment(runId);
+}
+
+async function speakNextSegment(runId = playbackId) {
+  if (runId !== playbackId || manuallyStopped || isAudioPaused) return;
+
+  if (speechQueueIndex >= speechQueue.length) {
+    if (repeatAudio.checked && !manuallyStopped && runId === playbackId) {
+      playSelectedATIS();
+    } else {
+      setAudioStatus("FINISHED");
+    }
+    return;
+  }
+
+  const segment = speechQueue[speechQueueIndex];
+  const controller = new AbortController();
+  audioRequestController = controller;
+  setAudioStatus(`GENERATING ${airportSelect.value}`, true);
+
+  try {
+    const csrfToken = document.querySelector('[name="csrfmiddlewaretoken"]')?.value || "";
+    const response = await fetch("/api/ralph-audio/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken
+      },
+      body: JSON.stringify({ text: segment }),
+      signal: controller.signal
+    });
+
+    if (!response.ok) {
+      let message = `Ralph audio request failed (${response.status})`;
+      try {
+        const data = await response.json();
+        if (data.error) message = data.error;
+      } catch (_) {}
+      throw new Error(message);
+    }
+
+    const audioBlob = await response.blob();
+    if (runId !== playbackId || manuallyStopped || isAudioPaused) return;
+
+    clearCurrentAudio();
+    currentAudioUrl = URL.createObjectURL(audioBlob);
+    currentAudio = new Audio(currentAudioUrl);
+    currentAudio.onended = () => {
+      if (runId !== playbackId || manuallyStopped || isAudioPaused) return;
+      clearCurrentAudio();
+      pauseRemaining = 500;
+      pauseTimerStarted = Date.now();
+      pauseTimer = setTimeout(() => {
+        pauseTimer = null;
+        if (runId !== playbackId || manuallyStopped || isAudioPaused) return;
+        speechQueueIndex++;
+        speakNextSegment(runId);
+      }, pauseRemaining);
+    };
+    currentAudio.onerror = () => {
+      if (runId === playbackId) setAudioStatus("AUDIO ERROR");
+    };
+
+    setAudioStatus(`PLAYING ${airportSelect.value}`, true);
+    await currentAudio.play();
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    if (runId === playbackId) {
+      console.error("Ralph audio error:", error);
+      setAudioStatus("AUDIO ERROR");
+    }
+  } finally {
+    if (audioRequestController === controller) {
+      audioRequestController = null;
+    }
+  }
+}
+
+function resumeAudio() {
+  if (manuallyStopped) return;
+  isAudioPaused = false;
+
+  if (currentAudio) {
+    currentAudio.play()
+      .then(() => setAudioStatus(`PLAYING ${airportSelect.value}`, true))
+      .catch(error => {
+        console.error("Audio resume error:", error);
+        setAudioStatus("AUDIO ERROR");
+      });
+    return;
+  }
+
+  if (audioRequestController) {
+    setAudioStatus(`GENERATING ${airportSelect.value}`, true);
+    return;
+  }
+
+  if (pauseTimer) {
+    pauseTimerStarted = Date.now();
+    pauseTimer = setTimeout(() => {
+      pauseTimer = null;
+      pauseRemaining = 500;
+      speechQueueIndex++;
+      speakNextSegment(playbackId);
+    }, pauseRemaining);
+    setAudioStatus(`PLAYING ${airportSelect.value}`, true);
+    return;
+  }
+
+  speakNextSegment(playbackId);
+}
+
+function pauseAudio() {
+  if (manuallyStopped) return;
+  isAudioPaused = true;
+
+  if (currentAudio && !currentAudio.paused) {
+    currentAudio.pause();
+  }
+
+  if (pauseTimer) {
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
+    const elapsed = Date.now() - pauseTimerStarted;
+    pauseRemaining = Math.max(0, pauseRemaining - elapsed);
+  }
+
+  setAudioStatus("PAUSED");
+}
+
+playButton.addEventListener("click", () => {
+  if (isAudioPaused) resumeAudio();
+  else playSelectedATIS();
+});
+
+pauseButton.addEventListener("click", () => {
+  if (isAudioPaused) resumeAudio();
+  else pauseAudio();
+});
+
+stopButton.addEventListener("click", () => stopAudioPlayback("STOPPED"));
+
+
+// ============================================================
+// ATIS REFRESH
+// ============================================================
+
+async function refresh() {
+
+  const code = airportSelect.value;
+
+  if (!code) {
+    reportEl.textContent = "Select an airport.";
+    return;
+  }
+
+  airportLabel.textContent = code;
+
+  try {
+
+    const response = await fetch(
+      `/api/reports/?airport=${encodeURIComponent(code)}`,
+      { cache: "no-store" }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "ATIS request failed.");
+    }
+
+    if (data.current) {
+
+      const newText =
+        data.current.text || "ATIS report returned empty.";
+
+      const sameAirport = lastAirport === code;
+
+      const changed =
+        sameAirport &&
+        currentAtisText &&
+        newText !== currentAtisText;
+
+      letterEl.textContent = data.current.letter || "—";
+      reportEl.textContent = newText;
+
+      updatedEl.textContent =
+        "Database fetched: " +
+        new Date(data.current.fetched_at).toLocaleString();
+
+      currentAtisText = newText;
+
+      if (changed && autoAnnounce.checked) {
+        playSelectedATIS();
+      } else if (!currentAudio && !audioRequestController && !isAudioPaused) {
+        setAudioStatus(`READY · ${code}`);
+      }
+
+    } else {
+
+      currentAtisText = "";
+
+      letterEl.textContent = "—";
+
+      reportEl.textContent =
+        "No report stored yet. Run python3 aviation_atis/manage.py poll_atis.";
+
+      updatedEl.textContent =
+        "No ATIS in database for " + code + ".";
+
+      setAudioStatus("NO REPORT");
+    }
+
+    lastAirport = code;
+
+    // Update history.
+    historyEl.innerHTML = "";
+
+    if (!data.history || data.history.length === 0) {
+      historyEl.textContent = "No history yet.";
+    }
+
+    (data.history || []).forEach(item => {
+
+      const div = document.createElement("div");
+      div.className = "history-item";
+
+      const strong = document.createElement("strong");
+      strong.textContent =
+        `${item.airport} · ${item.letter || "—"}`;
+
+      const paragraph = document.createElement("p");
+      paragraph.textContent = item.text;
+
+      const small = document.createElement("small");
+      small.textContent =
+        new Date(item.fetched_at).toLocaleString();
+
+      div.append(strong, paragraph, small);
+
+      historyEl.appendChild(div);
+    });
+
+  } catch (error) {
+
+    console.error("ATIS refresh error:", error);
+
+    reportEl.textContent =
+      "Dashboard error: " + error.message;
+
+    updatedEl.textContent = "Refresh failed.";
+
+    setAudioStatus("ERROR");
+  }
+}
+
+
+document.getElementById("refresh").addEventListener("click", refresh);
+
+airportSelect.addEventListener("change", () => {
+  stopAudioPlayback("READY");
+
+  currentAtisText = "";
+
+  refresh();
+
+  // Update the map whenever the selected airport changes.
+  showAirportOnMap(airportSelect.value);
+});
+
+
+// ============================================================
+// MAP INITIALIZATION
+// ============================================================
+
+let map = null;
+let airportMarkers = null;
+
+if (typeof L !== "undefined") {
+
+  map = L.map("airport-map", {
+    center: [39, -98],
+    zoom: 4
+  });
+
+  L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+    {
+        attribution: "Tiles &copy; Esri",
+        maxZoom: 19
+    }
+  ).addTo(map);
+
+  airportMarkers = L.layerGroup().addTo(map);
+
+  // Fix Leaflet sizing in case layout is delayed.
+  setTimeout(() => {
+    map.invalidateSize();
+  }, 300);
+
+} else {
+
+  console.error("Leaflet failed to load.");
+
+  airportSearchResults.textContent =
+    "Map unavailable: Leaflet failed to load.";
+}
+
+
+// ============================================================
+// AIRPORT MARKERS
+// ============================================================
+
+function clearAirportMarkers() {
+  if (airportMarkers) {
+    airportMarkers.clearLayers();
+  }
+}
+
+
+function addAirportMarker(item) {
+
+  if (!map || !airportMarkers) return null;
+
+  const lat = Number(
+    item.latitude ?? item.lat ?? item.latitude_deg
+  );
+
+  const lon = Number(
+    item.longitude ?? item.lon ?? item.lng ?? item.longitude_deg
+  );
+
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
+    console.warn("Airport coordinates invalid:", item);
+    return null;
+  }
+
+  const marker = L.marker([lat, lon]).addTo(airportMarkers);
+
+  const popup = document.createElement("div");
+
+  const title = document.createElement("strong");
+
+  title.textContent =
+    `${item.icao}${item.iata ? " / " + item.iata : ""}`;
+
+  const name = document.createElement("div");
+  name.textContent = item.name || "Airport";
+
+  const location = document.createElement("div");
+
+  location.textContent = [
+    item.city,
+    item.state,
+    item.country
+  ].filter(Boolean).join(", ");
+
+  const selectButton = document.createElement("button");
+
+  selectButton.textContent = "Select airport";
+
+  // Button styling
+  selectButton.style.backgroundColor = "#2563eb";
+  selectButton.style.color = "#ffffff";
+  selectButton.style.border = "1px solid #60a5fa";
+  selectButton.style.padding = "8px 14px";
+  selectButton.style.borderRadius = "6px";
+  selectButton.style.fontWeight = "600";
+  selectButton.style.cursor = "pointer";
+  selectButton.style.marginTop = "8px";
+  selectButton.style.width = "100%";
+
+  // Hover effects
+  selectButton.addEventListener("mouseenter", () => {
+    selectButton.style.backgroundColor = "#1d4ed8";
+  });
+
+  selectButton.addEventListener("mouseleave", () => {
+    selectButton.style.backgroundColor = "#2563eb";
+  });
+
+  selectButton.addEventListener("click", () => {
+    loadAirportCode(item.icao, item.name);
+  });
+
+  popup.append(title, name, location, selectButton);
+
+  marker.bindPopup(popup);
+
+  return marker;
+}
+
+
+// ============================================================
+// WORLDWIDE AIRPORT SEARCH
+// ============================================================
+
+async function searchWorldwideAirports() {
+
+  const query = airportSearchInput.value.trim();
+
+  if (query.length < 2) {
+    airportSearchResults.textContent =
+      "Enter at least two characters.";
+    return;
+  }
+
+  airportSearchResults.textContent =
+    "Searching worldwide airports...";
+
+  clearAirportMarkers();
+
+  try {
+
+    const response = await fetch(
+      `/api/airport-search/?q=${encodeURIComponent(query)}`,
+      { cache: "no-store" }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Airport search failed.");
+    }
+
+    const results = data.results || [];
+
+    airportSearchResults.innerHTML = "";
+
+    if (results.length === 0) {
+      airportSearchResults.textContent =
+        "No airports found.";
+      return;
+    }
+
+    const markers = [];
+
+    results.forEach(item => {
+      const marker = addAirportMarker(item);
+
+      if (marker) {
+        markers.push(marker);
+      }
+    });
+
+    // Zoom map to markers.
+    if (markers.length > 0) {
+
+      const group = L.featureGroup(markers);
+
+      map.invalidateSize();
+
+      map.fitBounds(group.getBounds(), {
+        padding: [35, 35],
+        maxZoom: 10
+      });
+
+      if (markers.length === 1) {
+        map.setZoom(10);
+      }
+    }
+
+    // Render clickable search results.
+    const list = document.createElement("div");
+
+    list.style.display = "grid";
+    list.style.gap = "8px";
+    list.style.marginTop = "10px";
+
+    results.forEach(item => {
+
+      const button = document.createElement("button");
+
+      button.type = "button";
+      button.style.width = "100%";
+      button.style.textAlign = "left";
+      button.style.whiteSpace = "normal";
+
+      button.textContent =
+        `${item.icao}${item.iata ? " / " + item.iata : ""} — ` +
+        `${item.name || "Airport"} ` +
+        `${[item.city, item.state, item.country]
+          .filter(Boolean).join(", ")}`;
+
+      button.addEventListener("click", () => {
+
+        loadAirportCode(item.icao, item.name);
+
+        const lat = Number(item.latitude);
+        const lon = Number(item.longitude);
+
+        if (
+          map &&
+          Number.isFinite(lat) &&
+          Number.isFinite(lon)
+        ) {
+          map.setView([lat, lon], 10);
+        }
+      });
+
+      list.appendChild(button);
+    });
+
+    airportSearchResults.appendChild(list);
+
+    console.log(
+      "Airport search complete:",
+      results.length,
+      "results;",
+      markers.length,
+      "markers."
+    );
+
+  } catch (error) {
+
+    console.error("Airport search error:", error);
+
+    airportSearchResults.textContent =
+      "Airport search error: " + error.message;
+  }
+}
+
+
+// ============================================================
+// LOAD AIRPORT
+// ============================================================
+
+function loadAirportCode(code, airportName = '') {
+
+  code = String(code || "").trim().toUpperCase();
+
+  if (!/^[A-Z]{4}$/.test(code)) {
+
+    airportCodeInput.setCustomValidity(
+      "Enter a four-letter ICAO code."
+    );
+
+    airportCodeInput.reportValidity();
+
+    return;
+  }
+
+  airportCodeInput.setCustomValidity("");
+
+  const exists = [...airportSelect.options].some(
+    option => option.value === code
+  );
+
+  if (!exists) {
+
+    const option = document.createElement("option");
+
+    option.value = code;
+    option.textContent = code;
+
+    airportSelect.appendChild(option);
+  }
+
+  airportSelect.value = code;
+
+  if (airportName) {
+    selectedAirportName = airportName;
+  }
+
+  airportSearchResults.textContent = `Airport selected: ${code}`;
+
+  airportCodeInput.value = "";
+  airportSearchInput.value = "";
+
+  airportSelect.dispatchEvent(
+    new Event("change")
+  );
+}
+
+
+// ============================================================
+// SEARCH EVENTS
+// ============================================================
+
+document
+  .getElementById("search-airports")
+  .addEventListener("click", searchWorldwideAirports);
+
+airportSearchInput.addEventListener("keydown", event => {
+
+  if (event.key === "Enter") {
+    event.preventDefault();
+    searchWorldwideAirports();
+  }
+});
+
+document
+  .getElementById("load-airport")
+  .addEventListener("click", () => {
+    loadAirportCode(airportCodeInput.value);
+  });
+
+airportCodeInput.addEventListener("input", () => {
+  airportCodeInput.setCustomValidity("");
+});
+
+airportCodeInput.addEventListener("keydown", event => {
+
+  if (event.key === "Enter") {
+    event.preventDefault();
+    loadAirportCode(airportCodeInput.value);
+  }
+});
+
+// ============================================================
+// SHOW SELECTED AIRPORT ON MAP
+// ============================================================
+
+async function showAirportOnMap(code) {
+
+  if (!map || !airportMarkers) return;
+
+  code = String(code || "").trim().toUpperCase();
+
+  if (!code) return;
+
+  // Remove previous airport pins.
+  clearAirportMarkers();
+
+  try {
+
+    const response = await fetch(
+      `/api/airport-search/?q=${encodeURIComponent(code)}`,
+      { cache: "no-store" }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Airport lookup failed.");
+    }
+
+    const results = data.results || [];
+
+    const airport = results.find(
+      item => String(item.icao).toUpperCase() === code
+    );
+
+    if (!airport) {
+      console.warn("Airport not found:", code);
+      return;
+    }
+
+    // Capture the airport name from the search provider
+    selectedAirportName = airport.name || "";
+
+    const marker = addAirportMarker(airport);
+
+    if (!marker) return;
+
+    const lat = Number(airport.latitude);
+    const lon = Number(airport.longitude);
+
+    map.setView([lat, lon], 10);
+
+    marker.openPopup();
+
+    console.log("Map updated to:", code);
+
+  } catch (error) {
+
+    console.error("Airport map update error:", error);
+
+  }
+}
+
+// ============================================================
+// START DASHBOARD
+// ============================================================
+
+// Load ATIS when the page first opens.
+refresh();
+
+// Load the initially selected airport pin.
+showAirportOnMap(airportSelect.value);
+
+// Schedule the automatic ATIS fetch for 54 minutes past each hour.
+function scheduleHourlyRefreshAt54() {
+  const now = new Date();
+  const next = new Date(now);
+
+  next.setMinutes(54, 0, 0);
+
+  if (next <= now) {
+    next.setHours(next.getHours() + 1);
+  }
+
+  const delay = next.getTime() - now.getTime();
+
+  console.log("Next automatic ATIS refresh:", next.toLocaleString());
+
+  setTimeout(async () => {
+    await refresh();
+    scheduleHourlyRefreshAt54();
+  }, delay);
+}
+
+// Fetch immediately on page load, then refresh at every HH:54.
+scheduleHourlyRefreshAt54();
+
+</script>
+</body>
+</html>
